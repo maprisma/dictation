@@ -6,7 +6,7 @@
 
 use maprisma_dictation::bar::{self, Command, Shown};
 use maprisma_dictation::{settings, skin};
-use maprisma_kit::{corners, look};
+use maprisma_kit::{corners, look, update, update_ui};
 use maprisma_voice::i18n::{LANGUAGES, tr, trf};
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -24,6 +24,36 @@ use cosmic::{Element, theme};
 
 static AUTOSIZE_ID: LazyLock<Id> = LazyLock::new(|| Id::new("dictation-autosize"));
 const POPUP_WIDTH: f32 = 300.0;
+
+static UPDATE_APP: update::UpdateApp = update::UpdateApp::new(
+    "dictation",
+    Some("maprisma/dictation"),
+    "Maprisma-Dictation",
+    env!("CARGO_PKG_VERSION"),
+)
+.with_tray(true);
+
+struct UpdateState {
+    status: update::Status,
+    prefs: update::Prefs,
+    labels: update_ui::UpdateLabels,
+    menu_open: bool,
+    progress: Option<update::Progress>,
+    busy: bool,
+}
+
+impl Default for UpdateState {
+    fn default() -> Self {
+        Self {
+            status: update::load_status(&UPDATE_APP),
+            prefs: update::prefs(&UPDATE_APP),
+            labels: update_ui::UpdateLabels::default(),
+            menu_open: false,
+            progress: None,
+            busy: false,
+        }
+    }
+}
 
 fn main() -> cosmic::iced::Result {
     look::keep_fonts();
@@ -57,6 +87,7 @@ struct Applet {
     setting_error: bool,
     rectangle: Rectangle,
     tracker: Option<RectangleTracker<u32>>,
+    update: UpdateState,
 }
 
 #[derive(Debug, Clone)]
@@ -90,6 +121,7 @@ enum Message {
     Escape(window::Id),
     Closed(window::Id),
     Rectangle(RectangleUpdate<u32>),
+    Update(update_ui::UpdateMsg),
 }
 
 /// The bus, as a subscription: every new state of the overlay and the voice service.
@@ -194,6 +226,7 @@ impl Applet {
         self.noise_filter_open = false;
         self.vad_sensitivity_open = false;
         self.media_action_open = false;
+        self.update.menu_open = false;
     }
 
     fn any_menu_open(&self) -> bool {
@@ -204,6 +237,7 @@ impl Applet {
             || self.noise_filter_open
             || self.vad_sensitivity_open
             || self.media_action_open
+            || self.update.menu_open
     }
 
     fn close_popup(&mut self) -> Task<Message> {
@@ -238,6 +272,13 @@ impl Applet {
             .collect();
         let current = languages.iter().find(|(c, _)| *c == self.language).map(|(_, l)| l.clone()).unwrap_or_default();
         let mut page = column![padded_control(header), padded_control(divider::horizontal::default())];
+        if let Some(ref p) = self.update.progress {
+            page = page.push(padded_control(update_ui::progress_view(
+                p,
+                &self.update.labels,
+                Message::Update,
+            )));
+        }
         page = page.push(setting(tr("Language"), choice(current, self.language_open, Message::ToggleLanguage)));
         if self.language_open {
             for (code, label) in languages {
@@ -355,6 +396,14 @@ impl Applet {
             }
         }
         page = page.push(padded_control(divider::horizontal::default()));
+        page = page.push(padded_control(update_ui::settings_section(
+            &self.update.status,
+            &self.update.prefs,
+            self.update.busy,
+            &self.update.labels,
+            Message::Update,
+        )));
+        page = page.push(padded_control(divider::horizontal::default()));
         page = page.push(menu_button(text::body(tr("All Voice settings…"))).on_press(Message::Settings));
         if self.setting_error {
             page = page.push(padded_control(text::body(tr("Could not save the setting."))));
@@ -366,28 +415,50 @@ impl Applet {
         if self.settings_open {
             return self.settings_page();
         }
-        let header = row![
+        let mut header = row![
             icon::from_name(self.shown.icon()).size(24).symbolic(true),
             column![text::heading(tr("Maprisma Dictation")), text::caption(self.shown.status())].spacing(2),
             space::horizontal().width(Length::Fill),
-            // Settings at the header's right end, as in Maprisma Launcher.
-            cosmic::widget::tooltip(
-                button::icon(icon::from_name("emblem-system-symbolic").symbolic(true)).on_press(Message::ToggleSettings),
-                text::body(tr("Settings")),
-                cosmic::widget::tooltip::Position::Bottom,
-            ),
         ]
         .spacing(12)
         .align_y(Alignment::Center);
-        column![
-            padded_control(header),
-            padded_control(divider::horizontal::default()),
-            menu_button(text::body(self.shown.toggle_label())).on_press(Message::MenuToggle),
-            menu_button(text::body(tr("Voice settings…"))).on_press(Message::Settings),
-        ]
-        .padding([8, 0])
-        .width(Length::Fixed(POPUP_WIDTH))
-        .into()
+        if let Some(badge) = update_ui::header_button(
+            &self.update.status,
+            self.update.menu_open,
+            &self.update.labels,
+            Message::Update,
+        ) {
+            header = header.push(badge);
+        }
+        // Settings at the header's right end, as in Maprisma Launcher.
+        let header = header.push(cosmic::widget::tooltip(
+            button::icon(icon::from_name("emblem-system-symbolic").symbolic(true)).on_press(Message::ToggleSettings),
+            text::body(tr("Settings")),
+            cosmic::widget::tooltip::Position::Bottom,
+        ));
+        let mut content = column![padded_control(header)];
+        if self.update.menu_open {
+            content = content.push(padded_control(update_ui::header_menu(
+                &self.update.status,
+                self.update.busy,
+                &self.update.labels,
+                Message::Update,
+            )));
+        }
+        if let Some(ref p) = self.update.progress {
+            content = content.push(padded_control(update_ui::progress_view(
+                p,
+                &self.update.labels,
+                Message::Update,
+            )));
+        }
+        content
+            .push(padded_control(divider::horizontal::default()))
+            .push(menu_button(text::body(self.shown.toggle_label())).on_press(Message::MenuToggle))
+            .push(menu_button(text::body(tr("Voice settings…"))).on_press(Message::Settings))
+            .padding([8, 0])
+            .width(Length::Fixed(POPUP_WIDTH))
+            .into()
     }
 }
 
@@ -411,7 +482,11 @@ impl cosmic::Application for Applet {
         // Debug builds only: start on the settings page (for off-screen screenshots).
         app.settings_open = cfg!(debug_assertions) && std::env::var("MAPRISMA_SHOT_PAGE").as_deref() == Ok("settings");
         look::reload();
-        (app, Task::none())
+        let update_check = Task::perform(update_ui::check_if_due(&UPDATE_APP, false), |res| match res {
+            Some(st) => cosmic::Action::App(Message::Update(update_ui::UpdateMsg::CheckFinished(st))),
+            None => cosmic::Action::None,
+        });
+        (app, update_check)
     }
 
     fn system_theme_update(&mut self, _keys: &[&'static str], new_theme: &cosmic::cosmic_theme::Theme) -> Task<Message> {
@@ -572,6 +647,105 @@ impl cosmic::Application for Applet {
                     None,
                 ));
             }
+            Message::Update(msg) => match msg {
+                update_ui::UpdateMsg::ToggleMenu => {
+                    self.update.menu_open = !self.update.menu_open;
+                }
+                update_ui::UpdateMsg::Check => {
+                    if !self.update.busy {
+                        self.update.busy = true;
+                        self.update.progress = Some(update::Progress::Checking);
+                        return Task::perform(update_ui::check_if_due(&UPDATE_APP, true), |res| {
+                            let st = res.unwrap_or_else(|| update::load_status(&UPDATE_APP));
+                            cosmic::Action::App(Message::Update(update_ui::UpdateMsg::CheckFinished(st)))
+                        });
+                    }
+                }
+                update_ui::UpdateMsg::UpdateNow => {
+                    if !self.update.busy {
+                        self.update.busy = true;
+                        self.update.menu_open = false;
+                        self.update.progress = Some(update::Progress::Checking);
+                        return update_ui::run_update_task(&UPDATE_APP, |m| cosmic::Action::App(Message::Update(m)));
+                    }
+                }
+                update_ui::UpdateMsg::UpdateViaSettings => {
+                    self.update.menu_open = false;
+                    if let Err(err) = update::launch_settings_update(UPDATE_APP.id) {
+                        self.update.progress = Some(update::Progress::Failed(err.to_string()));
+                    }
+                }
+                update_ui::UpdateMsg::OpenReleaseNotes => {
+                    self.update.menu_open = false;
+                    let url = self
+                        .update
+                        .status
+                        .latest
+                        .as_ref()
+                        .map(|r| r.release_url.clone())
+                        .or_else(|| {
+                            UPDATE_APP
+                                .validated_repo()
+                                .map(|repo| format!("https://github.com/{repo}/releases"))
+                        });
+                    if let Some(url) = url
+                        && let Err(err) = update::open_url(&url)
+                    {
+                        self.update.progress = Some(update::Progress::Failed(err.to_string()));
+                    }
+                }
+                update_ui::UpdateMsg::OpenSettings => {
+                    self.update.menu_open = false;
+                    self.settings_open = true;
+                    self.close_settings_menus();
+                    self.reload();
+                }
+                update_ui::UpdateMsg::SetSchedule(schedule) => {
+                    self.update.prefs.schedule = schedule;
+                    if let Err(err) = update::set_prefs(&UPDATE_APP, self.update.prefs) {
+                        self.update.progress = Some(update::Progress::Failed(err.to_string()));
+                    }
+                }
+                update_ui::UpdateMsg::SetCompat(compat) => {
+                    self.update.prefs.compat = compat;
+                    if let Err(err) = update::set_prefs(&UPDATE_APP, self.update.prefs) {
+                        self.update.progress = Some(update::Progress::Failed(err.to_string()));
+                    } else {
+                        self.update.status = update::load_status(&UPDATE_APP);
+                    }
+                }
+                update_ui::UpdateMsg::CheckFinished(status) => {
+                    self.update.busy = false;
+                    if matches!(self.update.progress, Some(update::Progress::Checking)) {
+                        self.update.progress = None;
+                    }
+                    self.update.status = status;
+                }
+                update_ui::UpdateMsg::Progress(p) => {
+                    self.update.progress = Some(p);
+                }
+                update_ui::UpdateMsg::UpdateFinished(res) => {
+                    self.update.busy = false;
+                    match res {
+                        Ok(restart) => {
+                            self.update.progress = Some(update::Progress::Restarting);
+                            if let Err(err) = update::relaunch(&restart) {
+                                self.update.progress = Some(update::Progress::Failed(err.to_string()));
+                            } else {
+                                return cosmic::iced::exit();
+                            }
+                        }
+                        Err(reason) => {
+                            self.update.progress = Some(update::Progress::Failed(reason));
+                        }
+                    }
+                }
+                update_ui::UpdateMsg::DismissError => {
+                    if matches!(self.update.progress, Some(update::Progress::Failed(_))) {
+                        self.update.progress = None;
+                    }
+                }
+            },
         }
         Task::none()
     }

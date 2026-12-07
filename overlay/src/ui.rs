@@ -14,7 +14,7 @@ use crate::settings::{self, Settings};
 use crate::state::{Effect, End, Event, Machine, Phase};
 use crate::voice::{self, Control, Controls, SpeakEvent, VoiceEvent};
 use crate::{fonts, skin};
-use maprisma_kit::{AppInfo, corners, look, shot};
+use maprisma_kit::{AppInfo, corners, look, shot, update, update_ui};
 use cosmic::app::{Core, Task};
 use cosmic::cctk::sctk::reexports::client::protocol::wl_output::WlOutput;
 use cosmic::iced::event::wayland::{Event as WaylandEvent, OutputEvent};
@@ -35,6 +35,13 @@ use std::time::{Duration, Instant};
 pub const APP_ID: &str = "com.maprisma.Dictation";
 // F12 pictures go to ~/Pictures/<this>/ (the app's name, the same in every language).
 const SHOT_APP: AppInfo = AppInfo::new(APP_ID, "Maprisma Dictation");
+static UPDATE_APP: update::UpdateApp = update::UpdateApp::new(
+    "dictation",
+    Some("maprisma/dictation"),
+    "Maprisma-Dictation",
+    env!("CARGO_PKG_VERSION"),
+)
+.with_tray(false);
 static DEBUG: LazyLock<bool> = LazyLock::new(|| std::env::var_os("MAPRISMA_DICTATION_DEBUG").is_some());
 static INPUT_ID: LazyLock<cosmic::widget::Id> = LazyLock::new(|| cosmic::widget::Id::new("dictation-input"));
 
@@ -114,6 +121,10 @@ pub enum Message {
     AskNow(String),
     /// Gear icon in the pill: open Maprisma Settings → Voice and close the overlay.
     OpenSettings,
+    /// Shared self-update & compatibility UI.
+    Update(update_ui::UpdateMsg),
+    /// Return from inline update settings back to the pill.
+    CloseUpdateSettings,
 }
 
 pub struct Overlay {
@@ -184,6 +195,14 @@ pub struct Overlay {
     close_gen: u64,
     /// A key, the pointer or typing kept this answer open.
     close_kept: bool,
+    // updater
+    update_status: update::Status,
+    update_prefs: update::Prefs,
+    update_labels: update_ui::UpdateLabels,
+    update_menu_open: bool,
+    update_settings_open: bool,
+    update_progress: Option<update::Progress>,
+    update_busy: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -296,7 +315,8 @@ impl Overlay {
     /// The pill's size for what shows now.
     fn target_size(&self) -> (f32, f32) {
         let m = &self.machine;
-        let expanded = !m.answer.is_empty() || matches!(m.phase, Phase::Thinking | Phase::Error(_)) || m.note.is_some();
+        let has_update_ui = self.update_menu_open || self.update_settings_open || self.update_progress.is_some();
+        let expanded = has_update_ui || !m.answer.is_empty() || matches!(m.phase, Phase::Thinking | Phase::Error(_)) || m.note.is_some();
         if !expanded {
             return COMPACT;
         }
@@ -305,6 +325,7 @@ impl Overlay {
         let chrome = COMPACT.1 + 1.0 + 10.0 + 4.0 + self.footer_height();
         let height = match (self.body_height, &m.phase) {
             (Some(body), _) => chrome + body,
+            (None, _) if has_update_ui => max,
             (None, Phase::Thinking) => chrome + 21.0,
             (None, Phase::Error(e)) => chrome + 21.0 + 22.0 * (e.chars().count() as f32 / 52.0).ceil().max(1.0),
             // Until measured: the text, and a chip's height for each action (cards are measured).
@@ -779,23 +800,62 @@ impl Overlay {
         let gear = cosmic::widget::button::icon(cosmic::widget::icon::from_name("emblem-system-symbolic").size(14).symbolic(true))
             .padding(4)
             .on_press(Message::OpenSettings);
-        row![
+        let mut bar = row![
             space::horizontal().width(Length::Fixed(LEAD - 8.0)),
             field,
             container(text::caption(hint).class(theme::Text::Custom(dim_text))).padding([2, 6]).class(key_badge(&self.settings.skin)),
-            gear,
         ]
         .spacing(6)
         .padding([0, 10, 0, 0])
         .height(Length::Fixed(COMPACT.1))
-        .align_y(cosmic::iced::Alignment::Center)
-        .into()
+        .align_y(cosmic::iced::Alignment::Center);
+        if let Some(badge) = update_ui::header_button(
+            &self.update_status,
+            self.update_menu_open,
+            &self.update_labels,
+            Message::Update,
+        ) {
+            bar = bar.push(badge);
+        }
+        bar.push(gear).into()
     }
 
     fn body(&self) -> Option<Element<'_, Message>> {
         let m = &self.machine;
         let mut col = cosmic::iced::widget::Column::new().spacing(8).width(Length::Fill);
         let mut any = false;
+        if let Some(ref p) = self.update_progress {
+            col = col.push(update_ui::progress_view(p, &self.update_labels, Message::Update));
+            any = true;
+        }
+        if self.update_menu_open {
+            col = col.push(update_ui::header_menu(
+                &self.update_status,
+                self.update_busy,
+                &self.update_labels,
+                Message::Update,
+            ));
+            any = true;
+        }
+        if self.update_settings_open {
+            col = col.push(
+                row![
+                    cosmic::widget::button::text(tr("Back"))
+                        .leading_icon(cosmic::widget::icon::from_name("go-previous-symbolic").size(16))
+                        .on_press(Message::CloseUpdateSettings),
+                    space::horizontal().width(Length::Fill),
+                ]
+                .align_y(cosmic::iced::Alignment::Center),
+            );
+            col = col.push(update_ui::settings_section(
+                &self.update_status,
+                &self.update_prefs,
+                self.update_busy,
+                &self.update_labels,
+                Message::Update,
+            ));
+            any = true;
+        }
         if !m.question.is_empty() && (m.phase == Phase::Thinking || !m.answer.is_empty() || matches!(m.phase, Phase::Error(_))) {
             col = col.push(text::caption(tail(&m.question, 400)).class(theme::Text::Custom(dim_text)));
             any = true;
@@ -1521,16 +1581,27 @@ impl cosmic::Application for Overlay {
             closing: None,
             close_gen: 0,
             close_kept: false,
+            update_status: update::load_status(&UPDATE_APP),
+            update_prefs: update::prefs(&UPDATE_APP),
+            update_labels: update_ui::UpdateLabels::default(),
+            update_menu_open: false,
+            update_settings_open: false,
+            update_progress: None,
+            update_busy: false,
         };
         fonts::load(look::desktop());
         let theme = skin::set_app_theme(&app.settings.skin, &app.settings.corners);
+        let update_check = Task::perform(update_ui::check_if_due(&UPDATE_APP, false), |res| match res {
+            Some(st) => cosmic::Action::App(Message::Update(update_ui::UpdateMsg::CheckFinished(st))),
+            None => cosmic::Action::None,
+        });
         let open = if app.output_wanted.is_some() {
             // Wait for that output to be announced (a second at most, then the active one).
             Task::perform(tokio::time::sleep(Duration::from_millis(1000)), |_| cosmic::Action::App(Message::OpenFallback))
         } else {
             app.open(IcedOutput::Active)
         };
-        (app, Task::batch([theme, open]))
+        (app, Task::batch([theme, open, update_check]))
     }
 
     fn system_theme_update(&mut self, _keys: &[&'static str], new_theme: &cosmic::cosmic_theme::Theme) -> Task<Message> {
@@ -1611,7 +1682,7 @@ impl cosmic::Application for Overlay {
         if *DEBUG && !matches!(message, Message::Frame | Message::LookTick | Message::Voice(_, VoiceEvent::Level(_))) {
             eprintln!("maprisma-dictation: {}", format!("{message:?}").chars().take(160).collect::<String>());
         }
-        if matches!(message, Message::Activity | Message::PointerIn | Message::Input(_) | Message::Submit | Message::ToggleMic | Message::CopyAnswer | Message::Undo(_) | Message::Pick(..) | Message::ShotKey(_)) {
+        if matches!(message, Message::Activity | Message::PointerIn | Message::Input(_) | Message::Submit | Message::ToggleMic | Message::CopyAnswer | Message::Undo(_) | Message::Pick(..) | Message::ShotKey(_) | Message::Update(_) | Message::CloseUpdateSettings) {
             self.keep_open();
         }
         match message {
@@ -1713,6 +1784,12 @@ impl cosmic::Application for Overlay {
             Message::Input(text) => return self.handle(Event::Typed(text)),
             Message::Submit => return self.handle(Event::Submit),
             Message::Escape => {
+                if self.update_menu_open || self.update_settings_open {
+                    self.update_menu_open = false;
+                    self.update_settings_open = false;
+                    self.body_height = None;
+                    return self.update_zone(false);
+                }
                 let task = self.handle(Event::Escape);
                 return Task::batch([task, cosmic::widget::text_input::focus(INPUT_ID.clone())]);
             }
@@ -1772,6 +1849,138 @@ impl cosmic::Application for Overlay {
                 }
                 return self.run(vec![Effect::CancelVoice, Effect::Close]);
             }
+            Message::CloseUpdateSettings => {
+                self.update_settings_open = false;
+                self.body_height = None;
+                return self.update_zone(false);
+            }
+            Message::Update(msg) => match msg {
+                update_ui::UpdateMsg::ToggleMenu => {
+                    self.update_menu_open = !self.update_menu_open;
+                    self.update_settings_open = false;
+                    self.body_height = None;
+                    return self.update_zone(false);
+                }
+                update_ui::UpdateMsg::Check => {
+                    if !self.update_busy {
+                        self.update_busy = true;
+                        self.update_progress = Some(update::Progress::Checking);
+                        self.body_height = None;
+                        let zone = self.update_zone(false);
+                        let check = Task::perform(update_ui::check_if_due(&UPDATE_APP, true), |res| {
+                            let st = res.unwrap_or_else(|| update::load_status(&UPDATE_APP));
+                            cosmic::Action::App(Message::Update(update_ui::UpdateMsg::CheckFinished(st)))
+                        });
+                        return Task::batch([zone, check]);
+                    }
+                }
+                update_ui::UpdateMsg::UpdateNow => {
+                    if !self.update_busy {
+                        self.update_busy = true;
+                        self.update_menu_open = false;
+                        self.update_progress = Some(update::Progress::Checking);
+                        self.body_height = None;
+                        let zone = self.update_zone(false);
+                        let run = update_ui::run_update_task(&UPDATE_APP, |m| {
+                            cosmic::Action::App(Message::Update(m))
+                        });
+                        return Task::batch([zone, run]);
+                    }
+                }
+                update_ui::UpdateMsg::UpdateViaSettings => {
+                    self.update_menu_open = false;
+                    self.body_height = None;
+                    if let Err(err) = update::launch_settings_update(UPDATE_APP.id) {
+                        self.update_progress = Some(update::Progress::Failed(err.to_string()));
+                    }
+                    return self.update_zone(false);
+                }
+                update_ui::UpdateMsg::OpenReleaseNotes => {
+                    self.update_menu_open = false;
+                    self.body_height = None;
+                    let url = self
+                        .update_status
+                        .latest
+                        .as_ref()
+                        .map(|r| r.release_url.clone())
+                        .or_else(|| {
+                            UPDATE_APP
+                                .validated_repo()
+                                .map(|repo| format!("https://github.com/{repo}/releases"))
+                        });
+                    if let Some(url) = url
+                        && let Err(err) = update::open_url(&url)
+                    {
+                        self.update_progress = Some(update::Progress::Failed(err.to_string()));
+                    }
+                    return self.update_zone(false);
+                }
+                update_ui::UpdateMsg::OpenSettings => {
+                    self.update_menu_open = false;
+                    self.update_settings_open = true;
+                    self.body_height = None;
+                    return self.update_zone(false);
+                }
+                update_ui::UpdateMsg::SetSchedule(schedule) => {
+                    self.update_prefs.schedule = schedule;
+                    if let Err(err) = update::set_prefs(&UPDATE_APP, self.update_prefs) {
+                        self.update_progress = Some(update::Progress::Failed(err.to_string()));
+                        self.body_height = None;
+                        return self.update_zone(false);
+                    }
+                }
+                update_ui::UpdateMsg::SetCompat(compat) => {
+                    self.update_prefs.compat = compat;
+                    if let Err(err) = update::set_prefs(&UPDATE_APP, self.update_prefs) {
+                        self.update_progress = Some(update::Progress::Failed(err.to_string()));
+                        self.body_height = None;
+                        return self.update_zone(false);
+                    } else {
+                        self.update_status = update::load_status(&UPDATE_APP);
+                    }
+                }
+                update_ui::UpdateMsg::CheckFinished(status) => {
+                    self.update_busy = false;
+                    if matches!(self.update_progress, Some(update::Progress::Checking)) {
+                        self.update_progress = None;
+                    }
+                    self.update_status = status;
+                    self.body_height = None;
+                    return self.update_zone(false);
+                }
+                update_ui::UpdateMsg::Progress(p) => {
+                    self.update_progress = Some(p);
+                    self.body_height = None;
+                    return self.update_zone(false);
+                }
+                update_ui::UpdateMsg::UpdateFinished(res) => {
+                    self.update_busy = false;
+                    match res {
+                        Ok(restart) => {
+                            self.update_progress = Some(update::Progress::Restarting);
+                            if let Err(err) = update::relaunch(&restart) {
+                                self.update_progress = Some(update::Progress::Failed(err.to_string()));
+                                self.body_height = None;
+                                return self.update_zone(false);
+                            } else {
+                                return self.run(vec![Effect::CancelVoice, Effect::Close]);
+                            }
+                        }
+                        Err(reason) => {
+                            self.update_progress = Some(update::Progress::Failed(reason));
+                            self.body_height = None;
+                            return self.update_zone(false);
+                        }
+                    }
+                }
+                update_ui::UpdateMsg::DismissError => {
+                    if matches!(self.update_progress, Some(update::Progress::Failed(_))) {
+                        self.update_progress = None;
+                        self.body_height = None;
+                        return self.update_zone(false);
+                    }
+                }
+            },
             Message::Prepared(generation, targets) => {
                 if generation == self.turn_gen {
                     for (item, target) in self.turn.items.iter_mut().zip(targets) {

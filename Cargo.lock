@@ -3264,7 +3264,7 @@ dependencies = [
 
 [[package]]
 name = "maprisma-dictation"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "futures-util",
  "libc",
@@ -3279,20 +3279,21 @@ dependencies = [
 
 [[package]]
 name = "maprisma-kit"
-version = "0.2.0"
-source = "git+https://github.com/maprisma/maprisma-kit-rs?tag=v0.2.0#5733a4bd6ae5f2d555a83823817bd4e82f930515"
+version = "0.3.0"
+source = "git+https://github.com/maprisma/maprisma-kit-rs?tag=v0.3.0#d085a72e9be2a49260ed9487036392e4c5f50dc5"
 dependencies = [
  "libc",
  "libcosmic",
  "png 0.18.1",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "zbus",
 ]
 
 [[package]]
 name = "maprisma-voice"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "futures-util",
  "libc",
