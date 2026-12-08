@@ -1665,15 +1665,16 @@ impl cosmic::Application for Overlay {
             let key = (self.speak_gen, text.clone(), language.clone());
             subs.push(Subscription::run_with(key, voice::speak).with(self.speak_gen).map(|(generation, event)| Message::Speak(generation, event)));
         }
-        // No timers while the overlay surface is hidden; while visible, redraw only when animating.
+        // No timers while the overlay surface is hidden; while visible, drive active animations
+        // and the slow idle/done breathing pulse when reduced motion is off.
         if self.surface.is_some() {
             subs.push(cosmic::iced::time::every(Duration::from_secs(5)).map(|_| Message::LookTick));
             if self.closing.is_some_and(|c| c.undo) && self.reduced {
                 // The footer's countdown (no line moves with reduced motion).
                 subs.push(cosmic::iced::time::every(Duration::from_millis(250)).map(|_| Message::Frame));
             }
-            if self.animating() {
-                subs.push(cosmic::iced::time::every(Duration::from_millis(16)).map(|_| Message::Frame));
+            if let Some(interval) = frame_interval(true, self.animating(), self.reduced, &self.machine.phase) {
+                subs.push(cosmic::iced::time::every(interval).map(|_| Message::Frame));
             }
         }
         Subscription::batch(subs)
@@ -2145,6 +2146,22 @@ impl cosmic::Application for Overlay {
     }
 }
 
+/// Frame timer cadence for the overlay canvas: none while hidden, 60 Hz during active
+/// animations, and 10 Hz for the slow idle/done breathing pulse when reduced motion is off.
+fn frame_interval(visible: bool, animating: bool, reduced: bool, phase: &Phase) -> Option<Duration> {
+    if !visible {
+        return None;
+    }
+    if animating {
+        Some(Duration::from_millis(16))
+    } else if !reduced && matches!(phase, Phase::Idle | Phase::Done) {
+        // The idle breath is slow: a few frames a second are enough.
+        Some(Duration::from_millis(100))
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2186,5 +2203,24 @@ mod tests {
         assert_eq!(estimate_height(&markdown::parse(&"word ".repeat(2000)), true, answer::READING_WIDTH, 756.0, true), 756.0);
         assert_eq!(tail("abcdef", 4), "…def");
         assert_eq!(tail("abc", 4), "abc");
+    }
+
+    #[test]
+    fn frame_interval_breathes_only_when_visible_idle_or_done() {
+        let err = Phase::Error("oops".into());
+        // Hidden: never schedule a frame timer.
+        assert_eq!(frame_interval(false, true, false, &Phase::Listening), None);
+        assert_eq!(frame_interval(false, false, false, &Phase::Idle), None);
+        assert_eq!(frame_interval(false, false, false, &Phase::Done), None);
+        // Visible and animating: 16 ms.
+        assert_eq!(frame_interval(true, true, false, &Phase::Listening), Some(Duration::from_millis(16)));
+        assert_eq!(frame_interval(true, true, true, &Phase::Listening), Some(Duration::from_millis(16)));
+        // Visible in Idle/Done with reduced motion off: 100 ms slow breathing pulse.
+        assert_eq!(frame_interval(true, false, false, &Phase::Idle), Some(Duration::from_millis(100)));
+        assert_eq!(frame_interval(true, false, false, &Phase::Done), Some(Duration::from_millis(100)));
+        // Reduced motion on or Error phase settled: no idle redraw timer.
+        assert_eq!(frame_interval(true, false, true, &Phase::Idle), None);
+        assert_eq!(frame_interval(true, false, true, &Phase::Done), None);
+        assert_eq!(frame_interval(true, false, false, &err), None);
     }
 }
