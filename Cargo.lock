@@ -3193,7 +3193,7 @@ dependencies = [
 
 [[package]]
 name = "maprisma-dictation"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "futures-util",
  "libc",
@@ -3222,7 +3222,7 @@ dependencies = [
 
 [[package]]
 name = "maprisma-voice"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "futures-util",
  "libc",
