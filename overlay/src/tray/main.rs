@@ -2,6 +2,7 @@
 //! (COSMIC has the applet). Left click toggles the overlay (`maprisma-dictation --toggle`),
 //! right click shows the menu: open/close dictation, Voice settings…, Quit tray. The icon follows
 //! the overlay and the voice service (src/bar.rs).
+mod watch;
 use maprisma_dictation::bar::{self, Command, Shown};
 use maprisma_voice::i18n::tr;
 use std::{collections::HashMap, sync::Arc, time::Duration};
@@ -293,27 +294,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(zbus::Error::NameTaken) => return Ok(()),
         Err(error) => return Err(error.into()),
     }
-    // Register with the watcher, again whenever it changes (Plasma or the shell restarted).
-    let watcher_connection = connection.clone();
-    tokio::spawn(async move {
-        let mut registered = String::new();
-        loop {
-            let owner = match zbus::fdo::DBusProxy::new(&watcher_connection).await {
-                Ok(p) => p.get_name_owner("org.kde.StatusNotifierWatcher".try_into().unwrap()).await.map(|s| s.to_string()).unwrap_or_default(),
-                Err(_) => String::new(),
-            };
-            if owner.is_empty() {
-                registered.clear();
-            } else if owner != registered {
-                if let Ok(proxy) = zbus::Proxy::new(&watcher_connection, owner.as_str(), "/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher").await {
-                    if proxy.call::<_, _, ()>("RegisterStatusNotifierItem", &(bar::TRAY_NAME,)).await.is_ok() {
-                        registered = owner;
-                    }
-                }
-            }
-            tokio::time::sleep(Duration::from_secs(2)).await;
-        }
-    });
+    // Registers now and again whenever a StatusNotifierWatcher appears (Plasma starting after
+    // us, panel or shell restarts), driven by NameOwnerChanged instead of polling.
+    tokio::spawn(watch::keep_registered(connection.clone(), bar::TRAY_NAME));
     // The overlay's and the voice service's state, from the bus.
     let (shown_tx, mut shown_rx) = mpsc::unbounded_channel();
     let watch_connection = connection.clone();
@@ -326,11 +309,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
     });
+    // Only a changed settings file is read again (a stat every 5 s, no parse).
+    let mut settings = watch::FileStamp::new(maprisma_dictation::paths::settings_file());
     let mut language = tokio::time::interval(Duration::from_secs(5));
+    language.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             Some(shown) = shown_rx.recv() => refresh(&state, &connection, shown).await?,
             _ = language.tick() => {
+                if !settings.changed() {
+                    continue;
+                }
                 set_language();
                 let shown = state.lock().await.shown;
                 refresh(&state, &connection, shown).await?;

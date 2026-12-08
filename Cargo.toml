@@ -27,3 +27,4 @@ members = [".", "overlay"]
 
 [profile.release]
 lto = "thin"
+strip = true
