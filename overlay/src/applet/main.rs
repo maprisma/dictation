@@ -118,6 +118,7 @@ enum Message {
     SetMediaAction(String),
     Shown(Shown),
     Tick,
+    LookRefreshed(bool),
     Escape(window::Id),
     Closed(window::Id),
     Rectangle(RectangleUpdate<u32>),
@@ -499,9 +500,8 @@ impl cosmic::Application for Applet {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        Subscription::batch([
+        let mut subs = vec![
             watch(),
-            cosmic::iced::time::every(Duration::from_secs(5)).map(|_| Message::Tick),
             rectangle_tracker_subscription(0).map(|update| Message::Rectangle(update.1)),
             // Esc: an open list, then Back from the settings page, then the menu closes (layout rule 5a).
             cosmic::iced::event::listen_with(|event, status, id| match event {
@@ -512,7 +512,11 @@ impl cosmic::Application for Applet {
                 }
                 _ => None,
             }),
-        ])
+        ];
+        if self.popup.is_some() {
+            subs.push(cosmic::iced::time::every(Duration::from_secs(5)).map(|_| Message::Tick));
+        }
+        Subscription::batch(subs)
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -529,13 +533,19 @@ impl cosmic::Application for Applet {
                 spawn(bar::settings_command());
                 return self.close_popup();
             }
-            Message::Shown(shown) => self.shown = shown,
+            Message::Shown(shown) => {
+                if shown.active() && !self.shown.active() {
+                    self.reload();
+                }
+                self.shown = shown;
+            }
             Message::Tick => {
                 if !self.any_menu_open() {
                     self.reload();
                 }
-                look::refresh();
+                return look::refresh_task(Message::LookRefreshed);
             }
+            Message::LookRefreshed(_changed) => {}
             Message::Escape(id) => match esc_step(self.any_menu_open(), self.settings_open, self.popup == Some(id)) {
                 EscStep::Menus => self.close_settings_menus(),
                 EscStep::Back => self.settings_open = false,
@@ -632,20 +642,23 @@ impl cosmic::Application for Applet {
                     return self.close_popup();
                 }
                 self.reload();
-                return cosmic::surface::surface_task(cosmic::surface::action::app_popup(
-                    |_| Default::default(),
-                    |app: &mut Self| {
-                        let id = window::Id::unique();
-                        app.popup = Some(id);
-                        let mut settings = app.core.applet.get_popup_settings(app.core.main_window_id().unwrap(), id, None, None, None);
-                        let Rectangle { x, y, width, height } = app.rectangle;
-                        settings.positioner.anchor_rect =
-                            Rectangle::<i32> { x: x.max(1.0) as i32, y: y.max(1.0) as i32, width: width.max(1.0) as i32, height: height.max(1.0) as i32 };
-                        settings.positioner.size = None;
-                        settings
-                    },
-                    None,
-                ));
+                return Task::batch([
+                    look::refresh_task(Message::LookRefreshed),
+                    cosmic::surface::surface_task(cosmic::surface::action::app_popup(
+                        |_| Default::default(),
+                        |app: &mut Self| {
+                            let id = window::Id::unique();
+                            app.popup = Some(id);
+                            let mut settings = app.core.applet.get_popup_settings(app.core.main_window_id().unwrap(), id, None, None, None);
+                            let Rectangle { x, y, width, height } = app.rectangle;
+                            settings.positioner.anchor_rect =
+                                Rectangle::<i32> { x: x.max(1.0) as i32, y: y.max(1.0) as i32, width: width.max(1.0) as i32, height: height.max(1.0) as i32 };
+                            settings.positioner.size = None;
+                            settings
+                        },
+                        None,
+                    )),
+                ]);
             }
             Message::Update(msg) => match msg {
                 update_ui::UpdateMsg::ToggleMenu => {

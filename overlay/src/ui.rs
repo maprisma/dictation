@@ -100,6 +100,7 @@ pub enum Message {
     Answer(u64, Result<String, String>, String),
     Frame,
     LookTick,
+    LookRefreshed(bool),
     ClickOutside,
     ClearStatus(u64),
     /// The answer's measured height.
@@ -1611,7 +1612,6 @@ impl cosmic::Application for Overlay {
 
     fn subscription(&self) -> Subscription<Message> {
         let mut subs = vec![
-            cosmic::iced::time::every(Duration::from_secs(5)).map(|_| Message::LookTick),
             Subscription::run(|| {
                 cosmic::iced::stream::channel(8, async |mut out: cosmic::iced::futures::channel::mpsc::Sender<Message>| {
                     use cosmic::iced::futures::SinkExt;
@@ -1665,21 +1665,22 @@ impl cosmic::Application for Overlay {
             let key = (self.speak_gen, text.clone(), language.clone());
             subs.push(Subscription::run_with(key, voice::speak).with(self.speak_gen).map(|(generation, event)| Message::Speak(generation, event)));
         }
-        if self.closing.is_some_and(|c| c.undo) && self.reduced {
-            // The footer's countdown (no line moves with reduced motion).
-            subs.push(cosmic::iced::time::every(Duration::from_millis(250)).map(|_| Message::Frame));
-        }
-        if self.animating() {
-            subs.push(cosmic::iced::time::every(Duration::from_millis(16)).map(|_| Message::Frame));
-        } else if !self.reduced && self.surface.is_some() && matches!(self.machine.phase, Phase::Idle | Phase::Done) {
-            // The idle breath is slow: a few frames a second are enough.
-            subs.push(cosmic::iced::time::every(Duration::from_millis(100)).map(|_| Message::Frame));
+        // No timers while the overlay surface is hidden; while visible, redraw only when animating.
+        if self.surface.is_some() {
+            subs.push(cosmic::iced::time::every(Duration::from_secs(5)).map(|_| Message::LookTick));
+            if self.closing.is_some_and(|c| c.undo) && self.reduced {
+                // The footer's countdown (no line moves with reduced motion).
+                subs.push(cosmic::iced::time::every(Duration::from_millis(250)).map(|_| Message::Frame));
+            }
+            if self.animating() {
+                subs.push(cosmic::iced::time::every(Duration::from_millis(16)).map(|_| Message::Frame));
+            }
         }
         Subscription::batch(subs)
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
-        if *DEBUG && !matches!(message, Message::Frame | Message::LookTick | Message::Voice(_, VoiceEvent::Level(_))) {
+        if *DEBUG && !matches!(message, Message::Frame | Message::LookTick | Message::LookRefreshed(_) | Message::Voice(_, VoiceEvent::Level(_))) {
             eprintln!("maprisma-dictation: {}", format!("{message:?}").chars().take(160).collect::<String>());
         }
         if matches!(message, Message::Activity | Message::PointerIn | Message::Input(_) | Message::Submit | Message::ToggleMic | Message::CopyAnswer | Message::Undo(_) | Message::Pick(..) | Message::ShotKey(_) | Message::Update(_) | Message::CloseUpdateSettings) {
@@ -2068,14 +2069,20 @@ impl cosmic::Application for Overlay {
             }
             Message::LookTick => {
                 let fresh = settings::read();
-                let mut restyle = fresh.corners != self.settings.corners || fresh.skin != self.settings.skin;
+                let restyle = fresh.corners != self.settings.corners || fresh.skin != self.settings.skin;
                 if fresh.language != self.settings.language {
                     maprisma_voice::i18n::set_language(&fresh.language);
                 }
                 corners::set_current(&fresh.corners);
                 self.settings = fresh;
-                restyle |= look::refresh();
+                let mut tasks = vec![look::refresh_task(Message::LookRefreshed)];
                 if restyle {
+                    tasks.push(skin::set_app_theme(&self.settings.skin, &self.settings.corners));
+                }
+                return Task::batch(tasks);
+            }
+            Message::LookRefreshed(changed) => {
+                if changed {
                     return skin::set_app_theme(&self.settings.skin, &self.settings.corners);
                 }
             }

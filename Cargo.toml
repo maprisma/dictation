@@ -25,6 +25,9 @@ regex = { version = "1", default-features = false, features = ["std", "unicode-p
 [workspace]
 members = [".", "overlay"]
 
+[patch."https://github.com/pop-os/libcosmic"]
+cosmic-config = { git = "https://github.com/maprisma/libcosmic", rev = "40d534c5d5a463cc473e0c9f01ad2da068b11bcd" }
+
 [profile.release]
 lto = "thin"
 strip = true
