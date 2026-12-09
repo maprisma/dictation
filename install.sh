@@ -97,7 +97,7 @@ install_entry() {
         if [[ $line == Exec=* ]]; then printf 'Exec=%s\n' "$exec_arg"; else printf '%s\n' "$line"; fi
     done < "data/$source" > "$target.new"
     # A tray the user hid (Maprisma Settings › Bar adds Hidden=true) stays hidden.
-    if [[ $target == */autostart/* ]] && grep -qsx Hidden=true "$target"; then echo Hidden=true >> "$target.new"; fi
+    if [[ $(basename -- "$(dirname -- "$target")") == autostart ]] && grep -qsx Hidden=true "$target"; then echo Hidden=true >> "$target.new"; fi
     mv -f "$target.new" "$target"
 }
 install_entry "$bar_id.desktop" "$applet_desktop" maprisma-dictation-applet
