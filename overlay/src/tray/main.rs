@@ -56,8 +56,10 @@ fn menu_of(item: &Item) -> MenuItem {
     entry.children(item.children.iter().map(menu_of).collect())
 }
 
-/// Everything the tray shows for `shown`; the tooltip shows the icon.
-fn look(shown: &Shown) -> Look {
+/// Everything the tray shows for `shown`; the tooltip shows the icon. `icon_theme_path`:
+/// where the icons are when they aren't in the icon theme's search path (a prefix install),
+/// worked out once at start.
+fn look(shown: &Shown, icon_theme_path: String) -> Look {
     Look {
         id: bar::SNI_ID.into(),
         // Starts with "Maprisma" in every language: the KDE "Maprisma Icons" widget picks it up.
@@ -66,8 +68,7 @@ fn look(shown: &Shown) -> Look {
         attention_icon_name: bar::ICON_LISTENING.into(),
         tooltip_title: tr("Maprisma Dictation"),
         tooltip_body: shown.status(),
-        // Where the icons are when they aren't in the icon theme's search path (a prefix install).
-        icon_theme_path: bar::icon_theme_path(std::env::current_exe().ok().as_deref()),
+        icon_theme_path,
         menu: menu_of(&menu(shown)),
         ..Default::default()
     }
@@ -75,15 +76,26 @@ fn look(shown: &Shown) -> Look {
 
 /// Shows `shown` (or the same again in a new language): icon, title, tooltip, menu.
 async fn refresh(tray: &Tray, shown: &Shown) -> zbus::Result<()> {
-    let new = look(shown);
+    let (title, menu) = (tr("Maprisma Dictation"), menu_of(&menu(shown)));
     tray.update(|l| {
-        l.title = new.title;
-        l.icon_name = new.icon_name;
-        l.tooltip_title = new.tooltip_title;
-        l.tooltip_body = new.tooltip_body;
-        l.menu = new.menu;
+        l.title = title.clone();
+        l.icon_name = shown.icon().into();
+        l.tooltip_title = title;
+        l.tooltip_body = shown.status();
+        l.menu = menu;
     })
     .await
+}
+
+/// What a tray event does: left click toggles the overlay, a menu entry its action in [menu]
+/// (the app's menu as shown). Middle click: nothing of its own (the left click already does
+/// the one thing).
+fn action_of(event: Event, menu: &Item) -> Option<Action> {
+    match event {
+        Event::Activate { .. } => Some(Action::Toggle),
+        Event::Menu(id) => menu.find(id).and_then(|item| item.action),
+        _ => None,
+    }
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -91,7 +103,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     set_language();
     let mut shown = Shown::default();
     // One tray per session: a second one ends here.
-    let Some((tray, mut events)) = maprisma_kit_tray::start(bar::TRAY_NAME, look(&shown)).await? else {
+    let Some((tray, mut events)) = maprisma_kit_tray::start(bar::TRAY_NAME, look(&shown, bar::icon_theme_path(std::env::current_exe().ok().as_deref()))).await? else {
         return Ok(());
     };
     // The overlay's and the voice service's state, from the bus.
@@ -124,13 +136,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 refresh(&tray, &shown).await?;
             }
             Some(event) = events.recv() => {
-                let action = match event {
-                    Event::Activate { .. } => Some(Action::Toggle),
-                    // Middle click: nothing of its own (the left click already does the one thing).
-                    Event::Menu(id) => menu(&shown).find(id).and_then(|item| item.action),
-                    _ => None,
-                };
-                match action {
+                match action_of(event, &menu(&shown)) {
                     Some(Action::Toggle) => {
                         if let Err(e) = Command::toggle().spawn() {
                             eprintln!("maprisma-dictation-tray: could not start maprisma-dictation: {e}");
@@ -179,19 +185,39 @@ mod tests {
             assert!(a.enabled);
             assert_eq!(a.kind == maprisma_kit_tray::Kind::Separator, b.separator);
         }
+        // Quit is id 4, enabled, a plain entry.
+        let quit = shown.find(4).unwrap();
+        assert_eq!((quit.label.as_str(), quit.enabled, &quit.kind), (ours.find(4).unwrap().label.as_str(), true, &maprisma_kit_tray::Kind::Normal));
+    }
+
+    #[test]
+    fn events_map_to_the_old_actions() {
+        maprisma_dictation::paths::test_roots();
+        let menu = menu(&Shown::default());
+        assert_eq!(action_of(Event::Activate { x: 1, y: 2 }, &menu), Some(Action::Toggle));
+        // Middle click does nothing of its own.
+        assert_eq!(action_of(Event::SecondaryActivate { x: 1, y: 2 }, &menu), None);
+        assert_eq!(action_of(Event::Menu(1), &menu), Some(Action::Toggle));
+        assert_eq!(action_of(Event::Menu(2), &menu), Some(Action::Settings));
+        assert_eq!(action_of(Event::Menu(3), &menu), None);
+        assert_eq!(action_of(Event::Menu(4), &menu), Some(Action::Quit));
+        assert_eq!(action_of(Event::Menu(99), &menu), None);
+        assert_eq!(action_of(Event::Scroll { delta: 1, orientation: "vertical".into() }, &menu), None);
+        assert_eq!(action_of(Event::MenuOpened(0), &menu), None);
+        assert_eq!(action_of(Event::MenuClosed(0), &menu), None);
     }
 
     #[test]
     fn the_look_follows_the_overlay() {
         maprisma_dictation::paths::test_roots();
         let s = Shown::default();
-        let l = look(&s);
+        let l = look(&s, "/prefix/share/icons".into());
         assert_eq!(l.id, bar::SNI_ID);
         assert_eq!((l.icon_name.as_str(), l.attention_icon_name.as_str(), l.tooltip_icon.as_str()), (s.icon(), bar::ICON_LISTENING, ""));
         assert_eq!(l.tooltip_body, s.status());
-        assert_eq!(l.icon_theme_path, bar::icon_theme_path(std::env::current_exe().ok().as_deref()));
+        assert_eq!(l.icon_theme_path, "/prefix/share/icons");
         assert_eq!((l.category.as_str(), l.status), ("", maprisma_kit_tray::Status::Active));
         let open = Shown { open: true, ..Default::default() };
-        assert_eq!(look(&open).menu.find(1).unwrap().label, menu(&open).find(1).unwrap().label);
+        assert_eq!(look(&open, String::new()).menu.find(1).unwrap().label, menu(&open).find(1).unwrap().label);
     }
 }
