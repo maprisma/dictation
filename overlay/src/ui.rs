@@ -13,8 +13,8 @@ use crate::markdown::{self, Block};
 use crate::settings::{self, Settings};
 use crate::state::{Effect, End, Event, Machine, Phase};
 use crate::voice::{self, Control, Controls, SpeakEvent, VoiceEvent};
-use crate::{fonts, skin};
-use maprisma_kit::{AppInfo, corners, look, shot, update, update_ui};
+use crate::fonts;
+use maprisma_kit::{AppInfo, corners, look, shot, skin, update, update_ui};
 use cosmic::app::{Core, Task};
 use cosmic::cctk::sctk::reexports::client::protocol::wl_output::WlOutput;
 use cosmic::iced::event::wayland::{Event as WaylandEvent, OutputEvent};
@@ -705,8 +705,8 @@ impl Overlay {
     // ----------------------------------------------------------------------------- drawing
 
     fn aura(&self) -> AuraCanvas {
-        let skin_st = skin::skin_style(&self.settings.skin);
-        let theme = skin::active_theme(&self.settings.skin, &self.settings.corners).unwrap_or_else(cosmic::theme::active);
+        let skin_st = skin::style(&self.settings.skin);
+        let theme = skin::theme(&self.settings.skin, &self.settings.corners).unwrap_or_else(cosmic::theme::active);
         let c = theme.cosmic();
         let dark = skin_st.is_some() || c.is_dark;
         let accent = skin_st.map_or_else(|| rgb(c.accent_color().into()), |st| rgb(st.accent));
@@ -1225,11 +1225,11 @@ fn warning_text(theme: &cosmic::Theme) -> iced_text::Style {
 }
 
 fn chip_box(skin_name: &str) -> theme::Container<'static> {
-    let skin_st = skin::skin_style(skin_name);
+    let skin_st = skin::style(skin_name);
     theme::Container::custom(move |theme: &cosmic::Theme| match skin_st {
         Some(st) => iced_container::Style {
-            background: Some(Background::Color(skin::with_alpha(st.bg_tint, 0.22))),
-            border: Border { radius: corners::now().control.into(), width: 1.0, color: skin::with_alpha(st.border_tint, 0.40) },
+            background: Some(Background::Color(skin::alpha(st.bg_tint, 0.22))),
+            border: Border { radius: corners::now().control.into(), width: 1.0, color: skin::alpha(st.border_tint, 0.40) },
             ..Default::default()
         },
         None => {
@@ -1241,11 +1241,11 @@ fn chip_box(skin_name: &str) -> theme::Container<'static> {
 }
 
 fn weather_box(skin_name: &str) -> theme::Container<'static> {
-    let skin_st = skin::skin_style(skin_name);
+    let skin_st = skin::style(skin_name);
     theme::Container::custom(move |theme: &cosmic::Theme| match skin_st {
         Some(st) => iced_container::Style {
-            background: Some(Background::Color(skin::with_alpha(st.bg_tint, 0.28))),
-            border: Border { radius: corners::now().radius.into(), width: st.border_width, color: skin::with_alpha(st.border_tint, 0.48) },
+            background: Some(Background::Color(skin::alpha(st.bg_tint, 0.28))),
+            border: Border { radius: corners::now().radius.into(), width: st.border_width, color: skin::alpha(st.border_tint, 0.48) },
             ..Default::default()
         },
         None => {
@@ -1267,11 +1267,11 @@ fn amber_card(theme: &cosmic::Theme) -> iced_container::Style {
 }
 
 fn key_badge(skin_name: &str) -> theme::Container<'static> {
-    let skin_st = skin::skin_style(skin_name);
+    let skin_st = skin::style(skin_name);
     theme::Container::custom(move |theme: &cosmic::Theme| match skin_st {
         Some(st) => iced_container::Style {
-            background: Some(Background::Color(skin::with_alpha(st.accent, 0.24))),
-            border: Border { radius: corners::now().small.into(), width: 1.0, color: skin::with_alpha(st.border_tint, 0.48) },
+            background: Some(Background::Color(skin::alpha(st.accent, 0.24))),
+            border: Border { radius: corners::now().small.into(), width: 1.0, color: skin::alpha(st.border_tint, 0.48) },
             ..Default::default()
         },
         None => {
@@ -1283,11 +1283,11 @@ fn key_badge(skin_name: &str) -> theme::Container<'static> {
 }
 
 fn code_box(skin_name: &str) -> theme::Container<'static> {
-    let skin_st = skin::skin_style(skin_name);
+    let skin_st = skin::style(skin_name);
     theme::Container::custom(move |theme: &cosmic::Theme| match skin_st {
         Some(st) => iced_container::Style {
-            background: Some(Background::Color(skin::with_alpha(st.bg_tint, 0.22))),
-            border: Border { radius: corners::now().control.into(), width: 1.0, color: skin::with_alpha(st.border_tint, 0.40) },
+            background: Some(Background::Color(skin::alpha(st.bg_tint, 0.22))),
+            border: Border { radius: corners::now().control.into(), width: 1.0, color: skin::alpha(st.border_tint, 0.40) },
             ..Default::default()
         },
         None => {
@@ -1454,7 +1454,7 @@ impl<Message> canvas::Program<Message, cosmic::Theme, cosmic::Renderer> for Aura
         }
         // The ring.
         let (ring_width, ring_style) = match (self.mode, self.skin_border) {
-            (Mode::Idle, Some((border_tint, bw))) => (bw, canvas::Style::Solid(skin::with_alpha(border_tint, 0.55 + 0.20 * (alpha - 0.20) / 0.10))),
+            (Mode::Idle, Some((border_tint, bw))) => (bw, canvas::Style::Solid(skin::alpha(border_tint, 0.55 + 0.20 * (alpha - 0.20) / 0.10))),
             _ => (width, self.gradient(pill, &colors, angle, alpha)),
         };
         let half = ring_width / 2.0;
@@ -2132,7 +2132,7 @@ impl cosmic::Application for Overlay {
         if Some(id) == self.catcher {
             return mouse_area(container(space::horizontal()).width(Length::Fill).height(Length::Fill)).on_press(Message::ClickOutside).into();
         }
-        match skin::active_theme(&self.settings.skin, &self.settings.corners) {
+        match skin::theme(&self.settings.skin, &self.settings.corners) {
             Some(theme) => cosmic::iced::widget::themer(Some(theme), self.pill())
                 .text_color(|t: &cosmic::Theme| t.cosmic().on_bg_color().into())
                 .into(),
@@ -2141,7 +2141,7 @@ impl cosmic::Application for Overlay {
     }
 
     fn style(&self) -> Option<cosmic::iced::theme::Style> {
-        let theme = skin::active_theme(&self.settings.skin, &self.settings.corners).unwrap_or_else(cosmic::theme::active);
+        let theme = skin::theme(&self.settings.skin, &self.settings.corners).unwrap_or_else(cosmic::theme::active);
         Some(cosmic::iced::theme::Style { background_color: Color::TRANSPARENT, text_color: theme.cosmic().on_bg_color().into(), icon_color: theme.cosmic().on_bg_color().into() })
     }
 }

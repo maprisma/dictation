@@ -29,8 +29,10 @@ tokio = { version = "1", features = ["process", "io-util", "time", "macros", "rt
 futures-util = "0.3"
 serde_json = "1"
 libc = "0.2"
-maprisma-kit = { git = "https://github.com/maprisma/maprisma-kit-rs", tag = "v0.4.0" }
-maprisma-kit-tray = { git = "https://github.com/maprisma/maprisma-kit-rs", tag = "v0.4.0" }
+# DEV ONLY until maprisma-kit v0.6.0 is tagged (kit branch kit-skin): then back to
+# git = "https://github.com/maprisma/maprisma-kit-rs", tag = "v0.6.0".
+maprisma-kit = { path = "/mnt/Data/Worktrees/kit-rs-skin", features = ["skin-applet"] }
+maprisma-kit-tray = { path = "/mnt/Data/Worktrees/kit-rs-skin/tray" }
 
 [dev-dependencies]
 regex = { version = "1", default-features = false, features = ["std", "unicode-perl"] }

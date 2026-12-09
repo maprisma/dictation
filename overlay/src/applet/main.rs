@@ -5,8 +5,8 @@
 //! Corners). The icon follows the overlay and the voice service (src/bar.rs).
 
 use maprisma_dictation::bar::{self, Command, Shown};
-use maprisma_dictation::{settings, skin};
-use maprisma_kit::{corners, look, update, update_ui};
+use maprisma_dictation::settings;
+use maprisma_kit::{corners, look, skin, update, update_ui};
 use maprisma_voice::i18n::{LANGUAGES, tr, trf};
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -312,17 +312,17 @@ impl Applet {
                 ]
                 .spacing(2)
                 .width(Length::Fill),
-                choice(skin::skin_label(&self.skin), self.skin_open, Message::ToggleSkin),
+                choice(skin::label(&self.skin, tr), self.skin_open, Message::ToggleSkin),
             ]
             .spacing(12)
             .align_y(Alignment::Center),
         ));
         if self.skin_open {
             for sk in skin::SKINS {
-                let name = skin::skin_label(sk);
+                let name = skin::label(sk, tr);
                 let label = if self.skin == sk { format!("✓ {name}") } else { name };
-                let row_inner: Element<Message> = if let Some(st) = skin::skin_style(sk) {
-                    row![skin::swatch_dot(st.accent, 10.0), text::body(label)]
+                let row_inner: Element<Message> = if let Some(st) = skin::style(sk) {
+                    row![skin::swatch(st.accent, 10.0, skin::SwatchShape::Small), text::body(label)]
                         .spacing(8)
                         .align_y(Alignment::Center)
                         .into()
@@ -603,10 +603,10 @@ impl cosmic::Application for Applet {
                 self.save("corners", choice.into());
             }
             Message::SetSkin(choice) => {
-                let choice = skin::normalize_skin(&choice);
+                let choice = skin::normalize(&choice);
                 let value = (choice != "native").then(|| serde_json::Value::from(choice));
                 self.skin_open = false;
-                self.save_opt(skin::SKIN_KEY, value);
+                self.save_opt(skin::KEY, value);
             }
             Message::SetShotKey(on) => self.save("screenshot_key", on.into()),
             Message::SetVoiceLanguage(code) => {
@@ -771,7 +771,7 @@ impl cosmic::Application for Applet {
         let mut bar_icon = icon::from_name(self.shown.icon()).size(size).symbolic(true).icon();
         if self.shown.active() {
             // Accent while the microphone listens, as every Maprisma bar icon that is on.
-            let custom = skin::skin_style(&self.skin).map(|st| st.accent);
+            let custom = skin::style(&self.skin).map(|st| st.accent);
             bar_icon = bar_icon.class(theme::Svg::custom(move |theme: &cosmic::Theme| iced_svg::Style {
                 color: Some(custom.unwrap_or_else(|| theme.cosmic().accent_color().into())),
             }));

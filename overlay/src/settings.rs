@@ -74,8 +74,8 @@ pub fn parse(bytes: &[u8]) -> Settings {
     if let Some(c) = text("corners") {
         s.corners = maprisma_kit::corners::normalize(c).into();
     }
-    if let Some(sk) = text(crate::skin::SKIN_KEY) {
-        s.skin = crate::skin::normalize_skin(sk).into();
+    if let Some(sk) = text(maprisma_kit::skin::KEY) {
+        s.skin = maprisma_kit::skin::normalize(sk).into();
     }
     s.motion = match text("motion") {
         Some("full") => Motion::Full,
