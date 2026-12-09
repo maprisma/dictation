@@ -3199,6 +3199,7 @@ dependencies = [
  "libc",
  "libcosmic",
  "maprisma-kit",
+ "maprisma-kit-tray",
  "maprisma-voice",
  "regex",
  "serde_json",
@@ -3208,14 +3209,23 @@ dependencies = [
 
 [[package]]
 name = "maprisma-kit"
-version = "0.3.1"
-source = "git+https://github.com/maprisma/maprisma-kit-rs?tag=v0.3.1#252983d927e7bf13fa591f200c7f8d159661bc19"
+version = "0.4.0"
 dependencies = [
  "libc",
  "libcosmic",
  "png 0.18.1",
  "serde_json",
  "sha2 0.10.9",
+ "tokio",
+ "zbus",
+]
+
+[[package]]
+name = "maprisma-kit-tray"
+version = "0.4.0"
+dependencies = [
+ "futures-util",
+ "maprisma-kit",
  "tokio",
  "zbus",
 ]
