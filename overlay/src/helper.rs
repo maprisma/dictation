@@ -137,13 +137,89 @@ fn first_line(argv: &[&str], limit: Duration) -> Option<String> {
     out.lines().next().map(|l| l.trim().to_string()).filter(|l| !l.is_empty())
 }
 
-/// A program: on `path`, in `~/.local/bin` or `~/.npm-global/bin`, else where mise has it
-/// (`mise which`). Nothing that would install it is ever run.
+/// `PATH` directories from `$XDG_CONFIG_HOME/environment.d/*.conf` (or `$HOME/.config/environment.d`),
+/// pure filesystem read (bounded to 32 files × 64 KiB, absolute directories only, no shell).
+fn environment_d_paths(home: &Path, inherited: &str) -> Vec<String> {
+    use std::io::Read;
+    let cfg = std::env::var("XDG_CONFIG_HOME")
+        .ok()
+        .filter(|v| v.starts_with('/'))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".config"));
+    let dir = cfg.join("environment.d");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return vec![];
+    };
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("conf"))
+        .collect();
+    files.sort();
+    let home_str = home.to_string_lossy();
+    let mut current = inherited.to_string();
+    let mut out: Vec<String> = vec![];
+    for file in files.into_iter().take(32) {
+        let Ok(f) = std::fs::File::open(&file) else { continue };
+        let Ok(meta) = f.metadata() else { continue };
+        if !meta.is_file() || meta.len() > 64 * 1024 {
+            continue;
+        }
+        let mut text = String::new();
+        if f.take(64 * 1024).read_to_string(&mut text).is_err() {
+            continue;
+        }
+        for raw in text.lines() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some((k, v)) = line.split_once('=') else { continue };
+            if k.trim() != "PATH" {
+                continue;
+            }
+            let mut val = v.trim();
+            if val.len() >= 2 && ((val.starts_with('"') && val.ends_with('"')) || (val.starts_with('\'') && val.ends_with('\''))) {
+                val = &val[1..val.len() - 1];
+            }
+            let expanded = val
+                .replace("${PATH}", &current)
+                .replace("$PATH", &current)
+                .replace("${HOME}", &home_str)
+                .replace("$HOME", &home_str);
+            let mut dirs: Vec<String> = vec![];
+            for seg in expanded.split(':') {
+                let d = seg.trim();
+                if d.starts_with('/') && !d.chars().any(|c| c.is_control()) && !dirs.iter().any(|x| x == d) {
+                    dirs.push(d.to_string());
+                }
+            }
+            if !dirs.is_empty() {
+                current = dirs.join(":");
+                for d in dirs {
+                    if !out.iter().any(|x| x == &d) {
+                        out.push(d);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A program: on `path` (plus `environment.d/*.conf` `PATH` entries), in `~/.local/bin` or
+/// `~/.npm-global/bin`, else where mise has it (`mise which`). Nothing that would install it is ever run.
 pub fn find_command(command: &str, path: &str, home: &Path, mise: Option<&Path>) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
+    let env_d = environment_d_paths(home, path);
     let extra = [home.join(".local/bin"), home.join(".npm-global/bin")];
     let extra: Vec<&str> = extra.iter().filter_map(|p| p.to_str()).collect();
-    let search = std::iter::once(path).chain(extra).collect::<Vec<_>>().join(":");
+    let search = env_d
+        .iter()
+        .map(String::as_str)
+        .chain(std::iter::once(path))
+        .chain(extra)
+        .collect::<Vec<_>>()
+        .join(":");
     if let Some(found) = which_in(command, &search) {
         return Some(found);
     }
