@@ -50,7 +50,7 @@ impl Default for Settings {
         Settings {
             language: "system".into(),
             corners: "desktop".into(),
-            skin: "native".into(),
+            skin: maprisma_kit::skin::FOLLOW.into(),
             motion: Motion::Desktop,
             listen: true,
             end_silence: true,
@@ -74,9 +74,7 @@ pub fn parse(bytes: &[u8]) -> Settings {
     if let Some(c) = text("corners") {
         s.corners = maprisma_kit::corners::normalize(c).into();
     }
-    if let Some(sk) = text(maprisma_kit::skin::KEY) {
-        s.skin = maprisma_kit::skin::normalize(sk).into();
-    }
+    s.skin = maprisma_kit::skin::normalize_app(text(maprisma_kit::skin::KEY)).into();
     s.motion = match text("motion") {
         Some("full") => Motion::Full,
         Some("reduced") => Motion::Reduced,
@@ -243,7 +241,7 @@ mod tests {
             }
         );
         let s = parse(br#"{"language": "xx", "corners": "bogus", "skin": "bogus", "motion": 3, "listen": "no", "actions": "no", "speak_answers": 1, "weather_location": 5}"#);
-        assert_eq!(s, Settings::default());
+        assert_eq!(s, Settings { skin: "native".into(), ..Settings::default() });
     }
 
     #[test]

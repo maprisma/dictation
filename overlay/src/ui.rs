@@ -132,6 +132,7 @@ pub struct Overlay {
     core: Core,
     flags: Flags,
     settings: Settings,
+    skin: String,
     reduced: bool,
     machine: Machine,
     started: Instant,
@@ -705,8 +706,8 @@ impl Overlay {
     // ----------------------------------------------------------------------------- drawing
 
     fn aura(&self) -> AuraCanvas {
-        let skin_st = skin::style(&self.settings.skin);
-        let theme = skin::theme(&self.settings.skin, &self.settings.corners).unwrap_or_else(cosmic::theme::active);
+        let skin_st = skin::style(&self.skin);
+        let theme = skin::theme(&self.skin, &self.settings.corners).unwrap_or_else(cosmic::theme::active);
         let c = theme.cosmic();
         let dark = skin_st.is_some() || c.is_dark;
         let accent = skin_st.map_or_else(|| rgb(c.accent_color().into()), |st| rgb(st.accent));
@@ -804,7 +805,7 @@ impl Overlay {
         let mut bar = row![
             space::horizontal().width(Length::Fixed(LEAD - 8.0)),
             field,
-            container(text::caption(hint).class(theme::Text::Custom(dim_text))).padding([2, 6]).class(key_badge(&self.settings.skin)),
+            container(text::caption(hint).class(theme::Text::Custom(dim_text))).padding([2, 6]).class(key_badge(&self.skin)),
         ]
         .spacing(6)
         .padding([0, 10, 0, 0])
@@ -879,14 +880,14 @@ impl Overlay {
                     if gap > 0.0 {
                         text_col = text_col.push(space::vertical().height(Length::Fixed(gap)));
                     }
-                    text_col = text_col.push(block_view(block, Type::Reading { lead: answer::is_lead(&blocks, i) }, &self.settings.skin));
+                    text_col = text_col.push(block_view(block, Type::Reading { lead: answer::is_lead(&blocks, i) }, &self.skin));
                 }
                 if !blocks.is_empty() {
                     col = col.push(text_col);
                 }
             } else {
                 for block in &blocks {
-                    col = col.push(block_view(block, Type::Compact, &self.settings.skin));
+                    col = col.push(block_view(block, Type::Compact, &self.skin));
                 }
             }
             for (i, item) in self.turn.items.iter().enumerate() {
@@ -940,7 +941,7 @@ impl Overlay {
             if let Some(i) = undo {
                 r = r.push(cosmic::widget::button::text(tr("Undo")).on_press(Message::Undo(Some(i))));
             }
-            container(r).padding([4, 8]).width(Length::Fill).class(chip_box(&self.settings.skin)).into()
+            container(r).padding([4, 8]).width(Length::Fill).class(chip_box(&self.skin)).into()
         };
         match &item.state {
             ItemState::Waiting => chip("·", what, dim_text, None),
@@ -953,7 +954,7 @@ impl Overlay {
             ItemState::Rejected(_) => chip("⊘", tr("The helper proposed an action this overlay can't read."), dim_text, None),
             ItemState::Cancelled => chip("–", trf("Cancelled: {0}", &[&what]), dim_text, None),
             ItemState::Confirm => self.card_view(item, what),
-            ItemState::Weather(w) => weather_view(w, &self.settings.skin),
+            ItemState::Weather(w) => weather_view(w, &self.skin),
             ItemState::Output { ok, text, output } => {
                 let mut c = cosmic::iced::widget::Column::new().spacing(4).push(row![
                     text::body(if *ok { "▸" } else { "✕" }).class(theme::Text::Custom(if *ok { accent_text } else { error_text })).width(Length::Fixed(16.0)),
@@ -961,7 +962,7 @@ impl Overlay {
                 ]);
                 if !output.is_empty() {
                     let shown: String = output.chars().take(4000).collect();
-                    c = c.push(container(text::body(shown).font(look::mono_font()).size(12.5)).padding(8).width(Length::Fill).class(code_box(&self.settings.skin)));
+                    c = c.push(container(text::body(shown).font(look::mono_font()).size(12.5)).padding(8).width(Length::Fill).class(code_box(&self.skin)));
                 }
                 c.into()
             }
@@ -980,7 +981,7 @@ impl Overlay {
         let mut c = cosmic::iced::widget::Column::new().spacing(6).push(row![text::body("!").class(theme::Text::Custom(warning_text)).width(Length::Fixed(16.0)), text::heading(what)]);
         match &item.action {
             Some(schema::Action::RunCommand { argv, why }) => {
-                c = c.push(container(text::body(shell_words(argv)).font(look::mono_font()).size(12.5)).padding(8).width(Length::Fill).class(code_box(&self.settings.skin)));
+                c = c.push(container(text::body(shell_words(argv)).font(look::mono_font()).size(12.5)).padding(8).width(Length::Fill).class(code_box(&self.skin)));
                 if !why.is_empty() {
                     c = c.push(text::caption(why.clone()).class(theme::Text::Custom(dim_text)));
                 }
@@ -1531,11 +1532,13 @@ impl cosmic::Application for Overlay {
         corners::set_current(&settings.corners);
         look::reload();
         let reduced = settings::reduced_motion(settings.motion, || settings::desktop_reduces_motion(look::desktop()));
+        let skin = skin::resolve_app_skin(Some(&settings.skin)).to_string();
         let now = Instant::now();
         let mut app = Overlay {
             core,
             flags,
             settings,
+            skin,
             reduced,
             machine: Machine::default(),
             started: now,
@@ -1591,7 +1594,7 @@ impl cosmic::Application for Overlay {
             update_busy: false,
         };
         fonts::load(look::desktop());
-        let theme = skin::set_app_theme(&app.settings.skin, &app.settings.corners);
+        let theme = skin::set_app_theme(&app.skin, &app.settings.corners);
         let update_check = Task::perform(update_ui::check_if_due(&UPDATE_APP, false), |res| match res {
             Some(st) => cosmic::Action::App(Message::Update(update_ui::UpdateMsg::CheckFinished(st))),
             None => cosmic::Action::None,
@@ -1607,7 +1610,7 @@ impl cosmic::Application for Overlay {
 
     fn system_theme_update(&mut self, _keys: &[&'static str], new_theme: &cosmic::cosmic_theme::Theme) -> Task<Message> {
         let _ = corners::system_theme_update::<Message>(&self.settings.corners, new_theme, false);
-        skin::set_app_theme(&self.settings.skin, &self.settings.corners)
+        skin::set_app_theme(&self.skin, &self.settings.corners)
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -2070,21 +2073,28 @@ impl cosmic::Application for Overlay {
             }
             Message::LookTick => {
                 let fresh = settings::read();
-                let restyle = fresh.corners != self.settings.corners || fresh.skin != self.settings.skin;
+                let resolved = skin::resolve_app_skin(Some(&fresh.skin)).to_string();
+                let restyle = fresh.corners != self.settings.corners || resolved != self.skin;
                 if fresh.language != self.settings.language {
                     maprisma_voice::i18n::set_language(&fresh.language);
                 }
                 corners::set_current(&fresh.corners);
                 self.settings = fresh;
+                self.skin = resolved;
                 let mut tasks = vec![look::refresh_task(Message::LookRefreshed)];
                 if restyle {
-                    tasks.push(skin::set_app_theme(&self.settings.skin, &self.settings.corners));
+                    tasks.push(skin::set_app_theme(&self.skin, &self.settings.corners));
                 }
                 return Task::batch(tasks);
             }
             Message::LookRefreshed(changed) => {
-                if changed {
-                    return skin::set_app_theme(&self.settings.skin, &self.settings.corners);
+                let resolved = skin::resolve_app_skin(Some(&self.settings.skin)).to_string();
+                let skin_changed = resolved != self.skin;
+                if skin_changed {
+                    self.skin = resolved;
+                }
+                if changed || skin_changed {
+                    return skin::set_app_theme(&self.skin, &self.settings.corners);
                 }
             }
             Message::ShotKey(id) => {
@@ -2132,7 +2142,7 @@ impl cosmic::Application for Overlay {
         if Some(id) == self.catcher {
             return mouse_area(container(space::horizontal()).width(Length::Fill).height(Length::Fill)).on_press(Message::ClickOutside).into();
         }
-        match skin::theme(&self.settings.skin, &self.settings.corners) {
+        match skin::theme(&self.skin, &self.settings.corners) {
             Some(theme) => cosmic::iced::widget::themer(Some(theme), self.pill())
                 .text_color(|t: &cosmic::Theme| t.cosmic().on_bg_color().into())
                 .into(),
@@ -2141,7 +2151,7 @@ impl cosmic::Application for Overlay {
     }
 
     fn style(&self) -> Option<cosmic::iced::theme::Style> {
-        let theme = skin::theme(&self.settings.skin, &self.settings.corners).unwrap_or_else(cosmic::theme::active);
+        let theme = skin::theme(&self.skin, &self.settings.corners).unwrap_or_else(cosmic::theme::active);
         Some(cosmic::iced::theme::Style { background_color: Color::TRANSPARENT, text_color: theme.cosmic().on_bg_color().into(), icon_color: theme.cosmic().on_bg_color().into() })
     }
 }

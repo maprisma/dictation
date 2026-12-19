@@ -65,6 +65,7 @@ struct Applet {
     core: Core,
     shown: Shown,
     corners: String,
+    app_skin: String,
     skin: String,
     language: String,
     screenshot_key: bool,
@@ -190,7 +191,8 @@ impl Applet {
         maprisma_voice::i18n::set_language(&s.language);
         corners::set_current(&s.corners);
         self.corners = s.corners;
-        self.skin = s.skin;
+        self.app_skin = s.skin.clone();
+        self.skin = skin::resolve_app_skin(Some(&s.skin)).to_string();
         self.language = s.language;
         self.screenshot_key = s.screenshot_key;
         let voice = maprisma_voice::settings::load(&maprisma_voice::paths::Dirs::from_env());
@@ -312,15 +314,15 @@ impl Applet {
                 ]
                 .spacing(2)
                 .width(Length::Fill),
-                choice(skin::label(&self.skin, tr), self.skin_open, Message::ToggleSkin),
+                choice(skin::label(&self.app_skin, tr), self.skin_open, Message::ToggleSkin),
             ]
             .spacing(12)
             .align_y(Alignment::Center),
         ));
         if self.skin_open {
-            for sk in skin::SKINS {
+            for sk in skin::APP_SKINS {
                 let name = skin::label(sk, tr);
-                let label = if self.skin == sk { format!("✓ {name}") } else { name };
+                let label = if self.app_skin == sk { format!("✓ {name}") } else { name };
                 let row_inner: Element<Message> = if let Some(st) = skin::style(sk) {
                     row![skin::swatch(st.accent, 10.0, skin::SwatchShape::Small), text::body(label)]
                         .spacing(8)
@@ -545,7 +547,9 @@ impl cosmic::Application for Applet {
                 }
                 return look::refresh_task(Message::LookRefreshed);
             }
-            Message::LookRefreshed(_changed) => {}
+            Message::LookRefreshed(_changed) => {
+                self.skin = skin::resolve_app_skin(Some(&self.app_skin)).to_string();
+            }
             Message::Escape(id) => match esc_step(self.any_menu_open(), self.settings_open, self.popup == Some(id)) {
                 EscStep::Menus => self.close_settings_menus(),
                 EscStep::Back => self.settings_open = false,
@@ -603,8 +607,8 @@ impl cosmic::Application for Applet {
                 self.save("corners", choice.into());
             }
             Message::SetSkin(choice) => {
-                let choice = skin::normalize(&choice);
-                let value = (choice != "native").then(|| serde_json::Value::from(choice));
+                let choice = skin::normalize_app(Some(&choice));
+                let value = (choice != skin::FOLLOW).then(|| serde_json::Value::from(choice));
                 self.skin_open = false;
                 self.save_opt(skin::KEY, value);
             }
